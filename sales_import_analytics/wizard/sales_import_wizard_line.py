@@ -29,3 +29,6 @@ class SalesImportWizardLine(models.TransientModel):
         string="Eliminar",
         help="Marque para que la venta no pase a la nueva versión. Sin marcar, se conserva.",
     )
+    # Solo en las faltantes: lo que restaría del total vendido de su mes si se elimina.
+    removal_month = fields.Date(readonly=True)
+    removal_amount = fields.Float(readonly=True, help="Importe si está confirmada; 0 si no cuenta en el total.")

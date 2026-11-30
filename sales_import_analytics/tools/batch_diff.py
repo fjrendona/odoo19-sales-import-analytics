@@ -5,6 +5,7 @@ ORM, así que se prueba sin base de datos. El asistente decide qué hacer con el
 resultado.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 # "La mayoría de las ventas del lote no vienen en el archivo": por debajo de esta
@@ -63,3 +64,17 @@ def classify_match(batch_reference_count: int, file_reference_count: int, common
     if file_coverage < threshold:
         return None
     return MATCH_PARTIAL if batch_coverage < MAJORITY_SHARE else MATCH_VERSION
+
+
+def month_totals(current_totals: dict, changes: Iterable[tuple]) -> dict:
+    """Total de cada mes afectado tras aplicar los cambios.
+
+    ``current_totals`` es ``{mes: total actual}`` y ``changes`` son pares
+    ``(mes, delta)``: el importe que entra en ese mes (positivo) o que sale de él
+    (negativo). Un mes sin ventas actuales parte de cero. Solo se devuelven los
+    meses que aparecen en ``changes``.
+    """
+    totals = {}
+    for month, delta in changes:
+        totals[month] = totals.get(month, current_totals.get(month, 0.0)) + delta
+    return totals

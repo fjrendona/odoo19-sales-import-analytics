@@ -13,9 +13,9 @@ Módulo para Odoo 19 Community con estas funciones:
 
 | | |
 |---|---|
-| Módulo | [`sales_import_analytics/`](sales_import_analytics/) (versión `19.0.1.1.0`) |
+| Módulo | [`sales_import_analytics/`](sales_import_analytics/) (versión `19.0.1.3.0`) |
 | Excel de ejemplo | [`samples/ventas_junio_2026.xlsx`](samples/ventas_junio_2026.xlsx) (válido, 24 ventas) · [`samples/ventas_julio_2026.xlsx`](samples/ventas_julio_2026.xlsx) (válido, 18 ventas) · [`samples/ventas_agosto_2026.xlsx`](samples/ventas_agosto_2026.xlsx) (válido, 16 ventas) · [`samples/ventas_con_errores.xlsx`](samples/ventas_con_errores.xlsx) (10 errores) · [`samples/ventas_septiembre_2026.xlsx`](samples/ventas_septiembre_2026.xlsx) (con *Referencia*, 23 ventas), [`_v2`](samples/ventas_septiembre_2026_v2.xlsx) (nueva versión) y [`_correccion`](samples/ventas_septiembre_2026_correccion.xlsx) (corrección parcial) |
-| Tests | 92 tests Python + 13 tests JS (hoot, Chrome headless), todos en verde |
+| Tests | 106 tests Python + 13 tests JS (hoot, Chrome headless), todos en verde |
 
 ---
 
@@ -137,7 +137,7 @@ Límites: 5 MB y 10.000 filas por archivo.
 
 7. **Versiones de un lote** (requiere el perfil *Responsable*):
    1. Importa `samples/ventas_septiembre_2026.xlsx` (23 ventas con referencia).
-   2. Importa `samples/ventas_septiembre_2026_v2.xlsx`. En lugar de importarse como lote nuevo, el asistente pasa a **Comparar con el lote existente**: *21 sin cambios, 1 actualizada (FV-0905, cantidad 12 → 14), 1 nueva (FV-0924) y 1 que falta en el archivo (FV-0923)*. Todavía no se ha guardado nada.
+   2. Importa `samples/ventas_septiembre_2026_v2.xlsx`. En lugar de importarse como lote nuevo, el asistente pasa a **Comparar con el lote existente**: *21 sin cambios, 1 actualizada (FV-0905, cantidad 12 → 14), 1 nueva (FV-0924) y 1 que falta en el archivo (FV-0923)*. La tabla **Impacto en el total vendido** muestra septiembre con una diferencia de **+5.090.000**: FV-0905 pasa de 9.840.000 a 11.480.000 y FV-0924 suma 3.450.000. Si marcas *Eliminar* en FV-0923, la diferencia pasa al instante a **−1.360.000**, porque se restan sus 6.450.000. La columna *Total al reemplazar* da desde el principio **−1.360.000**: *Reemplazar lote* quita FV-0923 con o sin la casilla. Todavía no se ha guardado nada.
    3. **Guardar como nueva versión** crea la v2 con 24 ventas: la que falta se conserva porque no se marcó *Eliminar*. La v1 queda como *Reemplazada* y el tablero de septiembre cuenta solo la v2. Desde el lote, *Restaurar* vuelve a la v1.
    4. Antes, vuelve a dejar vigente la v1: abre el lote v2, pestaña *Versiones*, y pulsa **Restaurar** en la v1. La corrección trae los mismos cambios que la v2, así que contra la v2 el asistente responde que *el archivo no trae cambios respecto al lote vigente*. Con la v1 vigente, importa `samples/ventas_septiembre_2026_correccion.xlsx` (5 ventas, 4 ya importadas). Se reconoce como **corrección parcial** y ofrece **Aplicar solo los cambios al lote existente**: actualiza FV-0905 y agrega FV-0924 en el mismo lote, sin tocar las otras 19 ventas.
 
@@ -193,6 +193,7 @@ Las ventas creadas a mano o por una integración pasan por las mismas validacion
 | `sales.import.salesperson` | El vendedor tal como aparece en el Excel, con un `user_id` opcional. |
 | `sales.import.wizard` | El asistente (`TransientModel`), en dos pasos: archivo y, si hace falta, comparación con un lote existente. |
 | `sales.import.wizard.line` | Detalle de la comparación (`TransientModel`): solo las ventas actualizadas, nuevas o faltantes, con su resumen antes y después. |
+| `sales.import.wizard.month` | Impacto de la comparación en el total vendido de cada mes afectado (`TransientModel`): total actual, total con los cambios y diferencia. |
 | `res.config.settings` | El umbral de coincidencia, guardado en el parámetro del sistema `sales_import_analytics.version_match_threshold`. |
 
 ### Decisiones
@@ -229,12 +230,26 @@ Son dos consultas agregadas (`_read_group`), sea cual sea el número de lotes. L
 
 **Comparación.** Por referencia: *sin cambios*, *actualizada* (mismos datos tras resolver cliente, producto y vendedor, e importes redondeados a la moneda), *nueva* o *falta en el archivo*. El asistente muestra los conteos y el detalle antes y después. Hasta que el usuario confirma **no se crean ni cambian ventas ni lotes**; al confirmar se vuelve a leer y comparar el archivo, por si el lote cambió mientras tanto.
 
+**Impacto en el total vendido.** Antes de confirmar, una tabla muestra por cada mes afectado el *total actual*, el *total con los cambios* y la *diferencia*. Es el número del tablero: ventas **confirmadas** y vigentes de **todos** los lotes de la compañía en ese mes, no solo las del lote comparado.
+
+- **Cómo se calcula.** Solo se suman deltas. Una venta actualizada resta su importe anterior y suma el nuevo, cada uno en su mes; si cambia de mes, afecta a dos. Una venta nueva suma. Un cambio de estado también cuenta: una venta que pasa de *Borrador* a *Confirmada* suma, y una que se cancela resta.
+- **Qué consultas hace.** Los totales actuales salen de un solo `_read_group`. La suma de deltas por mes (`month_totals`, en `tools/batch_diff.py`) es una función pura.
+- **Ventas que faltan en el archivo.** No cambian el total mientras se conservan. Al marcar *Eliminar*, el total y la diferencia de su mes se recalculan en el formulario sin guardar: son campos calculados que dependen de la casilla.
+- **Un número por decisión.** *Total con los cambios* es lo que hará **Guardar como nueva versión** o, en una corrección parcial, **Aplicar solo los cambios**. En modo versión hay además *Total al reemplazar* y su diferencia: **Reemplazar lote** quita todas las faltantes, así que ese total no depende de la casilla *Eliminar*.
+
 | Acción | Efecto |
 |---|---|
 | **Guardar como nueva versión** | Crea un lote `vN+1` con todas las ventas: las del archivo y las que faltan en él, salvo las marcadas *Eliminar*. La versión anterior queda como *Reemplazada*. Un solo `create` y un solo aviso de bus. |
 | **Reemplazar lote** | Borra el lote con **todas** sus versiones y sus ventas, e importa el archivo como versión 1, sin historial. |
 | **Aplicar solo los cambios al lote existente** | Corrección parcial: actualiza y agrega las ventas del archivo **en el mismo lote**, sin versión nueva y sin tocar las demás. |
 | **Restaurar** (desde el lote) | Hace vigente una versión anterior. Es inmediato porque cada versión es completa. |
+
+**Una sola versión vigente por cadena.** Mientras quede alguna versión, cada cadena tiene exactamente una vigente.
+
+- **Al borrar la vigente**, se reactiva la de número de versión más alto que quede, sea anterior o posterior. Es posterior cuando antes se restauró una versión antigua.
+- **Al borrar cualquier versión**, la cadena se vuelve a enlazar: la de menor número pasa a ser el origen y cada una apunta a la anterior que queda. Sin esto, `ondelete="set null"` partiría en lotes sueltos las versiones de una v1 borrada.
+- **Dónde se aplica.** Lo hace un `@api.ondelete` antes del borrado, con la cadena aún enlazada.
+- **Reparación al actualizar.** Para los datos creados antes del arreglo, `data/sales_import_batch_data.xml` llama a `_ensure_one_current_version` en cada instalación o actualización del módulo. La función es idempotente, así que no hace falta un script de migración.
 
 **Decisiones:**
 
@@ -266,7 +281,8 @@ Son dos consultas agregadas (`_read_group`), sea cual sea el número de lotes. L
 sales_import_analytics/
 ├── models/            venta, lote y vendedor (invariantes y aviso de bus)
 ├── tools/             sales_excel_parser.py: lectura y validación pura, sin ORM (bytes → filas + errores)
-│                      batch_diff.py: comparación por referencia y clasificación versión / corrección parcial
+│                      batch_diff.py: comparación por referencia, clasificación versión / corrección parcial
+│                      y total por mes tras los cambios
 ├── wizard/            orquestación: comprobar duplicado, parsear, resolver referencias, comparar y crear
 ├── security/          privilegio, grupos, reglas multicompañía y ACL
 ├── data/              parámetro del sistema con el umbral de versiones
@@ -433,8 +449,8 @@ El test *"after destroying the view nothing listens nor reloads"* ([`sales_realt
 | Archivo | Qué cubre |
 |---|---|
 | `test_sales_excel_parser.py` | Cabeceras tolerantes, formatos de fecha y número, variantes de estado, filas vacías; cada error de fila y de archivo (no Excel, vacío, sin cabeceras, sin filas, límite de filas); reporte completo con número de fila. Columna *Referencia*: opcional, obligatoria por fila si existe, sin repetirse; la huella de un archivo sin ella no cambia. |
-| `test_batch_diff.py` | Comparación pura por referencia (sin cambios, actualizada, nueva, faltante) y clasificación versión / corrección parcial / ninguna en sus fronteras. |
-| `test_batch_versioning.py` | Nada se escribe hasta confirmar; nueva versión con ventas sin cambios, actualizadas y nuevas; faltante conservada y confirmada; reemplazo completo; corrección parcial (detección, aplicación en el mismo lote y archivo completo posterior sin cambios); frontera 50 %–umbral; debajo del umbral; meses distintos; sin columna *Referencia*; duplicado exacto y forzado; Usuario sin permiso; cada acción solo vale para el tipo detectado; lote cambiado durante la revisión; restaurar; borrar la versión vigente; reimportar una versión reemplazada; tablero solo con lo vigente; un aviso de bus por versión; umbral desde *Ajustes* y su validación; lotes existentes como v1 vigente. |
+| `test_batch_diff.py` | Comparación pura por referencia (sin cambios, actualizada, nueva, faltante), clasificación versión / corrección parcial / ninguna en sus fronteras y total por mes tras los cambios (mes sin ventas, varios deltas, deltas negativos, faltante sin cambio). |
+| `test_batch_versioning.py` | Nada se escribe hasta confirmar; nueva versión con ventas sin cambios, actualizadas y nuevas; faltante conservada y confirmada; reemplazo completo; corrección parcial (detección, aplicación en el mismo lote y archivo completo posterior sin cambios); frontera 50 %–umbral; debajo del umbral; meses distintos; sin columna *Referencia*; duplicado exacto y forzado; Usuario sin permiso; cada acción solo vale para el tipo detectado; lote cambiado durante la revisión; restaurar; borrar la versión vigente con versiones anteriores, con una posterior reemplazada tras restaurar, la única versión y una intermedia (la cadena se re-enlaza); reparación de cadenas sin vigente o con varias; reimportar una versión reemplazada; tablero solo con lo vigente; un aviso de bus por versión; umbral desde *Ajustes* y su validación; lotes existentes como v1 vigente. Impacto en el total por mes: coincide con el tablero tras guardar la versión y tras aplicar una corrección parcial; incluye otros lotes vigentes del mes y excluye las versiones reemplazadas; solo cuenta confirmadas (cancelar resta, de borrador a confirmada suma); una venta que cambia de mes afecta a los dos; marcar y desmarcar *Eliminar* lo recalcula por el onchange del formulario; el total al reemplazar quita todas las faltantes, no depende de la casilla, coincide con el tablero tras reemplazar y no aparece en una corrección parcial. |
 | `test_sales_import_record.py` | Restricciones SQL y de coherencia (también al editar), tolerancia de redondeo, vendedor único sin distinguir mayúsculas, aislamiento multicompañía, agregación del tablero por mes. |
 | `test_sales_import_wizard.py` | Importación completa, unificación de variantes, reutilización de maestros, que nunca se crea `res.users`, todo o nada, archivo inválido y límite de tamaño, duplicado y forzado, Usuario frente a Responsable, borrado en cascada y permisos, **10.000 filas en menos de 30 s**. |
 | `test_realtime_notification.py` | Un aviso por lote, ninguno sin registros, canal, tipo y payload vacío; una importación genera un solo aviso. |
@@ -523,5 +539,15 @@ Una regla de `CLAUDE.md` fija el código fuente de Odoo 19 del clon local como *
 - **Versión reemplazada tratada como duplicado.** Tras restaurar la v1, volver a subir el archivo de la v2 se bloqueaba, y forzarlo creaba un lote duplicado. El duplicado exacto ahora solo se compara con lotes vigentes.
 - **Número de versión repetido** al crear una versión desde una restaurada. Ahora se numera con el máximo de la cadena.
 - **Lista en blanco tras guardar una versión** (encontrado por el desarrollador en la revisión manual). El servidor guardaba bien y devolvía las ventas, pero la lista no se pintaba. El log mostró dos lecturas de la lista con 50 ms de diferencia: la carga inicial y una recarga en tiempo real, porque el aviso de bus de esas mismas ventas llegó mientras la lista se abría. El agente lo reprodujo en Chrome headless (inyectando el aviso durante una carga retrasada) y encontró la causa en el código de Odoo 19. La lista se monta antes de tener datos y `model.load()` descarta la carga anterior (`keepLast`), así que la carga inicial no terminaba nunca. Un primer arreglo, comprobar `status(this) === "mounted"`, no bastaba precisamente por eso, y la reproducción lo descartó antes de darlo por bueno. La corrección espera a `model.isReady`, con un test hoot que falla sin ella. Lección: los tests con datos simulados no reproducían el orden real de los eventos, y hubo que forzarlo.
+- **Impacto en el total por mes** (ajuste pedido tras la revisión). Antes de programar, el agente preguntó tres cosas que el enunciado dejaba abiertas:
+  - qué estados cuentan: solo confirmadas, como el total vendido del tablero;
+  - de qué es el total: del mes completo del tablero, no solo del lote;
+  - qué pasa con las faltantes: el total se recalcula al marcar *Eliminar*.
+
+  En la verificación en Chrome headless, la columna *Total con los cambios* salía truncada y se le fijó el ancho. El agente también comprobó en vivo que marcar *Eliminar* cambia el total sin guardar. En la revisión, el desarrollador pidió añadir el total de *Reemplazar lote*, para que ninguna decisión quedara sin su número.
+- **Cadena sin versión vigente** (encontrado por el agente al revisar los datos después de la prueba manual). El lote v2 de una prueba anterior había quedado *Reemplazado*, sin cadena y fuera del tablero.
+  - **Causa:** al borrar la vigente solo se reactivaba la versión anterior. Tras restaurar la v1, borrarla no dejaba ninguna vigente. Además, `ondelete="set null"` partía la cadena.
+  - **Regla:** el desarrollador fijó una versión vigente por cadena, la de número más alto que quede.
+  - **Arreglo:** la cadena se re-enlaza al borrar, y los datos se reparan con una función idempotente que se ejecuta al actualizar el módulo, sin script de migración.
 
 **Verificación final, más allá de los tests unitarios.** Importación real por RPC, cliente websocket autenticado contando avisos y Chrome headless (protocolo DevTools) con la lista abierta contando recargas durante un flujo sostenido. Las cifras están en §4.1 y §4.2.

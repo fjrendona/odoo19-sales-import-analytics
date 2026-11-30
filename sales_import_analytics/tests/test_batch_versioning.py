@@ -1,4 +1,5 @@
 import base64
+from datetime import date
 from unittest.mock import patch
 
 from odoo.exceptions import UserError, ValidationError
@@ -7,6 +8,7 @@ from odoo.tests import Form, tagged
 from ..models.res_config_settings import VERSION_MATCH_THRESHOLD_PARAM
 from .common import SALES_HEADERS, SalesImportCommon, build_xlsx
 
+JUNE, JULY = date(2026, 6, 1), date(2026, 7, 1)
 REFERENCE_HEADERS = [*SALES_HEADERS, "Referencia"]
 JUNE_REFERENCES = [f"FV-{number:03d}" for number in range(1, 11)]
 
@@ -172,6 +174,62 @@ class TestBatchVersioning(SalesImportCommon):
         self.assertTrue(self.june.is_current)
         self.assertEqual(len(self.current_records()), 10)
 
+    def three_versions(self):
+        """v1 (``self.june``), v2 y v3 vigente."""
+        self.compare(june_rows(**{"FV-001": {"quantity": 3}})).action_save_version()
+        self.compare(june_rows(**{"FV-001": {"quantity": 4}})).action_save_version()
+        v3, v2, v1 = self.june.version_ids
+        self.assertEqual((v1.version, v2.version, v3.version), (1, 2, 3))
+        return v1, v2, v3
+
+    def test_deleting_current_version_with_earlier_versions(self):
+        v1, v2, v3 = self.three_versions()
+        v3.unlink()
+        self.assertEqual(self.test_batches(), v1 | v2)
+        self.assertTrue(v2.is_current)
+        self.assertFalse(v1.is_current)
+        self.assertEqual((v2.origin_batch_id, v2.previous_batch_id), (v1, v1))
+        self.assertEqual(self.current_records().batch_id, v2)
+
+    def test_deleting_current_version_with_a_later_superseded_one(self):
+        v1, v2, v3 = self.three_versions()
+        v1.with_user(self.manager_importer).action_restore()  # la v3, posterior, queda reemplazada
+        v1.unlink()
+        # Queda vigente la de número más alto, y la cadena sigue unida sin la v1.
+        self.assertTrue(v3.is_current)
+        self.assertFalse(v2.is_current)
+        self.assertEqual((v2.origin_batch_id, v2.previous_batch_id), (self.Batch, self.Batch))
+        self.assertEqual((v3.origin_batch_id, v3.previous_batch_id), (v2, v2))
+        self.assertEqual(v3.version_ids, v3 | v2)
+        self.assertEqual(self.current_records().batch_id, v3)
+        self.assertEqual(len(self.current_records()), 10)
+
+    def test_deleting_the_only_version(self):
+        self.june.unlink()
+        self.assertFalse(self.test_batches())
+        self.assertFalse(self.current_records())
+
+    def test_deleting_a_superseded_middle_version_relinks_the_chain(self):
+        v1, v2, v3 = self.three_versions()
+        v2.unlink()
+        self.assertTrue(v3.is_current)
+        self.assertEqual((v3.origin_batch_id, v3.previous_batch_id), (v1, v1))
+        self.assertEqual(v1.version_ids, v3 | v1)
+
+    def test_repair_leaves_one_current_version_per_chain(self):
+        v1, v2, v3 = self.three_versions()
+        self.wizard_for(june_rows(["FV-901", "FV-902"]), file_name="otro.xlsx").action_import()
+        other = self.test_batches() - (v1 | v2 | v3)
+        # Una cadena sin vigente (como la de un lote cuya v1 vigente se borró antes
+        # de este arreglo), y después una con dos vigentes.
+        (v1 | v2 | v3).is_current = False
+        self.Batch._ensure_one_current_version()
+        self.assertEqual((v1 | v2 | v3).filtered("is_current"), v3)
+        self.assertTrue(other.is_current)  # las cadenas sanas no cambian
+        (v1 | v3).is_current = True
+        self.Batch._ensure_one_current_version()
+        self.assertEqual((v1 | v2 | v3).filtered("is_current"), v3)
+
     def test_saving_a_version_sends_a_single_notification(self):
         wizard = self.compare(june_rows([*JUNE_REFERENCES, "FV-011"], **{"FV-002": {"quantity": 3}}))
         with patch.object(type(self.env["bus.bus"]), "_sendone", autospec=True) as sendone:
@@ -216,6 +274,100 @@ class TestBatchVersioning(SalesImportCommon):
         wizard = self.compare(june_rows(JUNE_REFERENCES[:6]))
         self.assertEqual(wizard.match_type, "version")
         self.assert_counts(wizard, unchanged=6, updated=0, added=0, missing=4)
+
+    # Impacto en el total vendido por mes
+
+    def dashboard_total(self, month):
+        """Total vendido del mes como lo muestra el tablero: confirmadas y vigentes,
+        de cualquier lote (la BD puede tener ventas de junio de pruebas manuales)."""
+        [(total,)] = self.Record._read_group([
+            ("is_current", "=", True),
+            ("state", "=", "confirmed"),
+            ("date", ">=", month),
+            ("date", "<", month.replace(month=month.month + 1)),
+        ], aggregates=["amount_total:sum"])
+        return total
+
+    def impact(self, wizard):
+        return {line.month: (line.current_total, line.new_total, line.difference)
+                for line in wizard.month_impact_ids}
+
+    def test_month_impact_predicts_the_dashboard_after_saving_a_version(self):
+        before = self.dashboard_total(JUNE)
+        wizard = self.compare(june_rows([*JUNE_REFERENCES, "FV-011"], **{"FV-002": {"quantity": 3}}))
+        # FV-002 pasa de 100.000 a 150.000 y FV-011 suma 100.000; las 9 sin cambios no mueven el total.
+        self.assertEqual(self.impact(wizard), {JUNE: (before, before + 150000, 150000)})
+        self.assertEqual(wizard.month_impact_ids.month_label, "June 2026")  # en el idioma del usuario
+        wizard.action_save_version()
+        self.assertEqual(self.dashboard_total(JUNE), before + 150000)
+
+    def test_month_impact_includes_other_current_batches_and_skips_superseded(self):
+        self.compare(june_rows(**{"FV-001": {"quantity": 4}})).action_save_version()  # v1 queda reemplazada
+        self.wizard_for(june_rows(["FV-901", "FV-902"]), file_name="otro.xlsx").action_import()
+        outside = self.dashboard_total(JUNE) - sum(self.current_records().mapped("amount_total"))
+        wizard = self.compare(june_rows(**{"FV-001": {"quantity": 5}}))
+        # Lotes del test vigentes: v2 (900.000 + 200.000) y otro.xlsx (200.000); no la v1 reemplazada.
+        current = outside + 1100000 + 200000
+        self.assertEqual(self.impact(wizard), {JUNE: (current, current + 50000, 50000)})
+
+    def test_month_impact_only_counts_confirmed_sales(self):
+        before = self.dashboard_total(JUNE)
+        wizard = self.compare(june_rows(
+            [*JUNE_REFERENCES, "FV-011"], **{"FV-001": {"state": "Cancelada"}, "FV-011": {"state": "Borrador"}}
+        ))
+        self.assertEqual(self.impact(wizard)[JUNE][2], -100000)  # la cancelada resta; la nueva en borrador no suma
+        wizard.action_save_version()
+        wizard = self.compare(june_rows([*JUNE_REFERENCES, "FV-011"], **{"FV-001": {"state": "Cancelada"}}))
+        self.assertEqual(self.impact(wizard), {JUNE: (before - 100000, before, 100000)})  # borrador → confirmada
+
+    def test_month_impact_of_a_sale_moved_to_another_month(self):
+        june, july = self.dashboard_total(JUNE), self.dashboard_total(JULY)
+        wizard = self.compare(june_rows(**{"FV-001": {"month": 7}}))
+        self.assertEqual(self.impact(wizard), {
+            JUNE: (june, june - 100000, -100000),
+            JULY: (july, july + 100000, 100000),
+        })
+
+    def test_month_impact_follows_the_removal_checkbox(self):
+        before = self.dashboard_total(JUNE)
+        wizard = self.compare(june_rows(JUNE_REFERENCES[:-1]))
+        self.assertEqual(self.impact(wizard), {JUNE: (before, before, 0)})  # la faltante se conserva
+        # Form recorre el onchange del formulario, como el cliente al marcar la casilla.
+        form = Form(wizard)
+        with form.line_ids.edit(0) as line:
+            self.assertEqual(line.reference, "FV-010")
+            line.confirm_removal = True
+        [month] = form.month_impact_ids._records
+        self.assertEqual((month["new_total"], month["difference"]), (before - 100000, -100000))
+        # «Reemplazar lote» quita la faltante con o sin la casilla: su total no cambia.
+        self.assertEqual((month["replace_total"], month["replace_difference"]), (before - 100000, -100000))
+        with form.line_ids.edit(0) as line:
+            line.confirm_removal = False
+        [month] = form.month_impact_ids._records
+        self.assertEqual((month["new_total"], month["difference"]), (before, 0))
+        with form.line_ids.edit(0) as line:
+            line.confirm_removal = True
+        form.save()
+        wizard.action_save_version()
+        self.assertEqual(self.dashboard_total(JUNE), before - 100000)
+
+    def test_replace_total_predicts_the_dashboard_after_replacing(self):
+        before = self.dashboard_total(JUNE)
+        wizard = self.compare(june_rows(JUNE_REFERENCES[:-1], **{"FV-001": {"quantity": 3}}))
+        [month] = wizard.month_impact_ids
+        # Nueva versión: +50.000 de FV-001 y FV-010 se conserva. Reemplazar: además sale FV-010.
+        self.assertEqual((month.new_total, month.difference), (before + 50000, 50000))
+        self.assertEqual((month.replace_total, month.replace_difference), (before - 50000, -50000))
+        wizard.action_replace_batch()
+        self.assertEqual(self.dashboard_total(JUNE), before - 50000)
+
+    def test_month_impact_of_a_partial_correction(self):
+        before = self.dashboard_total(JUNE)
+        wizard = self.compare(self.partial_rows())
+        self.assertEqual(self.impact(wizard), {JUNE: (before, before + 150000, 150000)})
+        self.assertFalse(wizard.month_impact_ids.replace_total)  # «Reemplazar lote» no se ofrece
+        wizard.action_apply_changes()
+        self.assertEqual(self.dashboard_total(JUNE), before + 150000)
 
     # Casos que no son versiones
 

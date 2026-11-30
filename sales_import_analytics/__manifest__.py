@@ -8,7 +8,7 @@ y actualización en tiempo real de la lista de ventas mediante el bus de Odoo.
 Con la columna opcional Referencia, reconoce nuevas versiones y correcciones de un
 lote ya importado, las compara fila por fila y conserva el historial de versiones.
     """,
-    "version": "19.0.1.1.0",
+    "version": "19.0.1.3.0",
     "category": "Sales",
     "author": "Francisco Javier Rendon Arroyave",
     "license": "LGPL-3",
@@ -17,6 +17,7 @@ lote ya importado, las compara fila por fila y conserva el historial de versione
         "security/sales_import_security.xml",
         "security/ir.model.access.csv",
         "data/ir_config_parameter_data.xml",
+        "data/sales_import_batch_data.xml",
         "wizard/sales_import_wizard_views.xml",
         "views/sales_import_record_views.xml",
         "views/sales_import_batch_views.xml",

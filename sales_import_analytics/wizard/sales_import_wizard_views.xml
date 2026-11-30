@@ -53,6 +53,29 @@
                         <field name="missing_count" invisible="match_type != 'version'"/>
                     </group>
                 </group>
+                <separator string="Impacto en el total vendido (ventas confirmadas)" invisible="step != 'compare'"/>
+                <field name="month_impact_ids" invisible="step != 'compare'" nolabel="1" readonly="True">
+                    <list decoration-success="difference &gt; 0" decoration-danger="difference &lt; 0">
+                        <field name="month" column_invisible="True"/>
+                        <field name="currency_id" column_invisible="True"/>
+                        <field name="month_label"/>
+                        <field name="current_total"/>
+                        <field name="new_total" width="170px"/>
+                        <field name="difference"/>
+                        <field name="replace_total" width="150px" column_invisible="parent.match_type != 'version'"/>
+                        <field name="replace_difference" width="190px"
+                               column_invisible="parent.match_type != 'version'"/>
+                    </list>
+                </field>
+                <div class="text-muted mb-3" invisible="step != 'compare'">
+                    Incluye las ventas confirmadas de todos los lotes vigentes del mes, como el tablero.
+                    <span invisible="match_type != 'version'">
+                        «Total con los cambios» es el resultado de «Guardar como nueva versión»
+                        <span invisible="not missing_count">y se actualiza al marcar «Eliminar» en una venta que falta en el archivo</span>;
+                        «Total al reemplazar» es el de «Reemplazar lote», que quita todas las faltantes.
+                    </span>
+                </div>
+                <separator string="Detalle de los cambios" invisible="step != 'compare'"/>
                 <field name="line_ids" invisible="step != 'compare'" nolabel="1">
                     <list editable="bottom" create="False" delete="False"
                           decoration-warning="change_type == 'updated'"

@@ -93,11 +93,49 @@ class SalesImportBatch(models.Model):
             )
 
     @api.ondelete(at_uninstall=False)
-    def _unlink_promote_previous_version(self):
-        """Borrar la versión vigente devuelve la vigencia a la anterior, para que
-        el tablero no pierda las ventas de ese lote."""
-        previous = self.filtered("is_current").previous_batch_id - self
-        previous.is_current = True
+    def _unlink_keep_version_chain(self):
+        """Borrar versiones no rompe la cadena ni la deja sin vigente.
+
+        Se ejecuta antes del borrado, con la cadena aún enlazada: sin esto,
+        ``ondelete="set null"`` partiría en lotes sueltos las versiones de una v1
+        borrada, y borrar la vigente dejaría la cadena fuera del tablero.
+        """
+        for remaining in {batch.version_ids - self for batch in self}:
+            if remaining:
+                remaining._relink_versions()
+                remaining._keep_one_current_version()
+
+    def _relink_versions(self):
+        """Enlaza ``self`` (las versiones que quedan de una cadena) en orden: la de
+        menor número es el origen y cada una apunta a la anterior que queda."""
+        versions = self.sorted("version")
+        origin = versions[0]
+        for previous, batch in zip([None, *versions], versions):
+            values = {
+                "origin_batch_id": False if batch == origin else origin.id,
+                "previous_batch_id": previous.id if previous else False,
+            }
+            if values != {"origin_batch_id": batch.origin_batch_id.id, "previous_batch_id": batch.previous_batch_id.id}:
+                batch.write(values)
+
+    def _keep_one_current_version(self):
+        """Regla de ``self`` (una cadena completa): exactamente una versión vigente.
+        Si no hay ninguna, o hay varias, queda la de número de versión más alto."""
+        current = self.filtered("is_current")
+        if len(current) == 1:
+            return
+        keep = (current or self).sorted("version")[-1]
+        (current - keep).is_current = False
+        keep.is_current = True
+
+    @api.model
+    def _ensure_one_current_version(self):
+        """Repara las cadenas sin versión vigente (o con varias). Lo llama
+        ``data/sales_import_batch_data.xml`` en cada instalación o actualización
+        del módulo; es idempotente, así que no hace falta un script de migración."""
+        chains = self.search([]).grouped(lambda batch: batch.origin_batch_id or batch)
+        for chain in chains.values():
+            chain._keep_one_current_version()
 
     def action_open_records(self):
         """``views`` explícito: esta acción también se usa anidada en ``params.next``

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <!-- Sin noupdate: se ejecuta en cada instalación o actualización y repara las
+         cadenas de versiones sin versión vigente (idempotente). -->
+    <function model="sales.import.batch" name="_ensure_one_current_version"/>
+</odoo>

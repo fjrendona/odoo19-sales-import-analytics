@@ -1,6 +1,8 @@
 import base64
 import binascii
 
+from dateutil.relativedelta import relativedelta
+
 from odoo import Command, api, fields, models
 from odoo.exceptions import UserError
 from odoo.fields import Domain
@@ -16,6 +18,7 @@ from ..tools.batch_diff import (
     MATCH_VERSION,
     classify_match,
     diff_by_reference,
+    month_totals,
 )
 from ..tools.sales_excel_parser import (
     COLUMN_LABELS,
@@ -80,6 +83,9 @@ class SalesImportWizard(models.TransientModel):
     added_count = fields.Integer(string="Nuevas", readonly=True)
     missing_count = fields.Integer(string="Faltan en el archivo", readonly=True)
     line_ids = fields.One2many("sales.import.wizard.line", "wizard_id", string="Detalle")
+    month_impact_ids = fields.One2many(
+        "sales.import.wizard.month", "wizard_id", string="Impacto en el total vendido"
+    )
 
     def _compute_limits_note(self):
         self.limits_note = self.env._(
@@ -351,7 +357,8 @@ class SalesImportWizard(models.TransientModel):
               "summary_after": self._row_summary(incoming[ref])} for ref in diff.updated]
             + [{"reference": ref, "change_type": "added", "summary_after": self._row_summary(incoming[ref])}
                for ref in diff.added]
-            + [{"reference": ref, "change_type": "missing", "summary_before": self._record_summary(previous[ref])}
+            + [{"reference": ref, "change_type": "missing", "summary_before": self._record_summary(previous[ref]),
+                "removal_month": _month_of(previous[ref].date), "removal_amount": _confirmed_amount(previous[ref])}
                for ref in missing]
         )
         self.write({
@@ -364,7 +371,50 @@ class SalesImportWizard(models.TransientModel):
             "added_count": len(diff.added),
             "missing_count": len(missing),
             "line_ids": [Command.clear()] + [Command.create(line) for line in lines],
+            "month_impact_ids": [Command.clear()] + [
+                Command.create(values)
+                for values in self._month_impact_values(diff, previous, incoming, missing, match_type)
+            ],
         })
+
+    def _month_impact_values(self, diff, previous, incoming, missing, match_type):
+        """Total vendido (confirmadas, todos los lotes vigentes) de cada mes afectado,
+        antes y después de los cambios, conservando las faltantes.
+
+        Las ventas sin cambios no mueven el total y no entran en el cálculo. Las
+        faltantes aportan su mes con delta cero: la fila existe para que el
+        formulario reste su importe si se marca «Eliminar». En modo versión se
+        calcula además el total de «Reemplazar lote», que las quita todas.
+        """
+        changes = (
+            [(_month_of(previous[ref].date), -_confirmed_amount(previous[ref])) for ref in diff.updated]
+            + [(_month_of(incoming[ref].date), _confirmed_amount(incoming[ref])) for ref in diff.updated]
+            + [(_month_of(incoming[ref].date), _confirmed_amount(incoming[ref])) for ref in diff.added]
+        )
+        kept_missing = [(_month_of(previous[ref].date), 0.0) for ref in missing]
+        removed_missing = [(_month_of(previous[ref].date), -_confirmed_amount(previous[ref])) for ref in missing]
+        months = {month for month, _delta in changes + kept_missing}
+        current_totals = dict(self.env["sales.import.record"]._read_group(
+            [
+                ("is_current", "=", True),
+                ("company_id", "=", self.env.company.id),
+                ("state", "=", "confirmed"),
+                ("date", ">=", min(months)),
+                ("date", "<", max(months) + relativedelta(months=1)),
+            ],
+            ["date:month"],
+            ["amount_total:sum"],
+        ))
+        replace_totals = month_totals(current_totals, changes + removed_missing)
+        return [
+            {
+                "month": month,
+                "current_total": current_totals.get(month, 0.0),
+                "planned_total": total,
+                "replace_total": replace_totals[month] if match_type == MATCH_VERSION else 0.0,
+            }
+            for month, total in month_totals(current_totals, changes + kept_missing).items()
+        ]
 
     def _recompare(self, expected_match_type):
         """Al confirmar se vuelve a leer y comparar el archivo: el formulario solo
@@ -465,6 +515,15 @@ class SalesImportWizard(models.TransientModel):
                 "next": batch.action_open_records(),
             },
         }
+
+
+def _month_of(value):
+    return value.replace(day=1)
+
+
+def _confirmed_amount(sale) -> float:
+    """Lo que una venta (registro o fila leída) aporta al total vendido."""
+    return sale.amount_total if sale.state == "confirmed" else 0.0
 
 
 def _record_signature(record) -> tuple:
